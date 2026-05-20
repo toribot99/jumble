@@ -36,6 +36,7 @@ import PinnedNoteCard from '../PinnedNoteCard'
 const LIMIT = 200
 const ALGO_LIMIT = 500
 const SHOW_COUNT = 10
+const RESUME_REFRESH_THRESHOLD_MS = 30_000
 
 export type TNoteListRef = {
   scrollToTop: (behavior?: ScrollBehavior) => void
@@ -96,7 +97,9 @@ const NoteList = forwardRef<
     >([])
     const [filteredNewEvents, setFilteredNewEvents] = useState<Event[]>([])
     const [refreshCount, setRefreshCount] = useState(0)
+    const [resumeCount, setResumeCount] = useState(0)
     const topRef = useRef<HTMLDivElement | null>(null)
+    const hiddenSinceRef = useRef<number | null>(null)
     const sinceRef = useRef<number | undefined>(undefined)
     sinceRef.current = newEvents.length
       ? newEvents[0].created_at + 1
@@ -334,6 +337,58 @@ const NoteList = forwardRef<
     useImperativeHandle(ref, () => ({ scrollToTop, refresh }), [])
 
     useEffect(() => {
+      if (!subRequests.length || !active) return
+
+      const requestResumeRefresh = () => {
+        if (document.visibilityState === 'hidden') return
+        setResumeCount((count) => count + 1)
+      }
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+          hiddenSinceRef.current = Date.now()
+          return
+        }
+
+        if (
+          hiddenSinceRef.current &&
+          Date.now() - hiddenSinceRef.current >= RESUME_REFRESH_THRESHOLD_MS
+        ) {
+          requestResumeRefresh()
+        }
+        hiddenSinceRef.current = null
+      }
+
+      const handleFocus = () => {
+        if (
+          hiddenSinceRef.current &&
+          Date.now() - hiddenSinceRef.current >= RESUME_REFRESH_THRESHOLD_MS
+        ) {
+          requestResumeRefresh()
+          hiddenSinceRef.current = null
+        }
+      }
+
+      const handlePageShow = (event: PageTransitionEvent) => {
+        if (event.persisted) {
+          requestResumeRefresh()
+        }
+      }
+
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+      window.addEventListener('focus', handleFocus)
+      window.addEventListener('online', requestResumeRefresh)
+      window.addEventListener('pageshow', handlePageShow)
+
+      return () => {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+        window.removeEventListener('focus', handleFocus)
+        window.removeEventListener('online', requestResumeRefresh)
+        window.removeEventListener('pageshow', handlePageShow)
+      }
+    }, [subRequests.length, active])
+
+    useEffect(() => {
       if (!subRequests.length) return
 
       sinceRef.current = undefined
@@ -448,7 +503,7 @@ const NoteList = forwardRef<
       return () => {
         promise.then((closer) => closer())
       }
-    }, [JSON.stringify(subRequests), refreshCount, JSON.stringify(showKinds), active])
+    }, [JSON.stringify(subRequests), refreshCount, resumeCount, JSON.stringify(showKinds), active])
 
     const handleLoadMore = useCallback(async () => {
       if (!timelineKey || areAlgoRelays) return false
